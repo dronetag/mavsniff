@@ -1,29 +1,37 @@
 name: "Release"
 
-# on workflow_dispatch means that you run it manually from "Actions" tab
-# if you want release to be done automatically then remove this file and
-# uncomment the bottom lines on build-and-test.yml workflow
 on:
+  # on workflow_dispatch means that you run it manually from "Actions" tab
   workflow_dispatch:
-  # if you want automatic releases upon push to the main branch simply uncomment following lines
+  # if you want automatic releases upon push to the main branch then uncomment
+  # following lines:
   # push:
   #   branches:
   #     - main
+
+permissions:
+  contents: read
 
 jobs:
 
   build-and-test:
     uses: ./.github/workflows/build-and-test.yml
-
+    with:
+      publish: true # this is a real release, so compute the actual version
+    secrets: inherit
+    permissions:
+      contents: write # get-version: semantic-release checks push access
+      pull-requests: write # test: coverage comment (a called job cannot get more than its caller)
 
   release-python:
     name: Publish python package to pypi
     if: needs.build-and-test.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     needs: [build-and-test]
     steps:
     - name: Download built packages
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: dist
         path: dist
@@ -41,11 +49,15 @@ jobs:
     name: Release new version to git and github
     if: needs.build-and-test.outputs.existed == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     needs: [build-and-test]
+    permissions:
+      contents: write # creates the tag and the GitHub release
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
+      # This repo commits the version and the changelog with the tag.
       - name: Export version to __version__.py
         run: |
           echo 'version="${{ needs.build-and-test.outputs.version }}"' | tee src/mavsniff/__version__.py
