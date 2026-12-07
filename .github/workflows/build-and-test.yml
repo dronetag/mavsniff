@@ -128,15 +128,19 @@ jobs:
           pytest-coverage-path: .pytest-coverage.txt
           create-new-comment: true
 
-      - name: Create the Badge
-        if: needs.get-version.outputs.prerelease == 'false' && env.PYTHON_MIN_VERSION == matrix.python-version
-        continue-on-error: true
-        uses: schneegans/dynamic-badges-action@v1.6.0
-        with:
-          auth: ${{ secrets.GIST_UPDATE_TOKEN }}  # see README.md on how to obtain the gist token
-          gistID: bda1e64c276a6d6e6a4e65fb5dc9330b
-          filename: coverage.json
-          label: Test coverage
-          message: ${{ steps.coverage.outputs.coverage }}
-          color: ${{ steps.coverage.outputs.color }}
-          namedLogo: python
+      # The org allows only listed third-party actions, and
+      # schneegans/dynamic-badges-action is not on the list: a workflow that
+      # uses it ends with startup_failure. Enable the step again only after
+      # the action (pinned to a commit) is on the allow list.
+      # - name: Create the Badge
+      #   if: needs.get-version.outputs.prerelease == 'false' && env.PYTHON_MIN_VERSION == matrix.python-version
+      #   continue-on-error: true
+      #   uses: schneegans/dynamic-badges-action@v1.6.0
+      #   with:
+      #     auth: ${{ secrets.GIST_UPDATE_TOKEN }}  # see README.md on how to obtain the gist token
+      #     gistID: bda1e64c276a6d6e6a4e65fb5dc9330b
+      #     filename: coverage.json
+      #     label: Test coverage
+      #     message: ${{ steps.coverage.outputs.coverage }}
+      #     color: ${{ steps.coverage.outputs.color }}
+      #     namedLogo: python
