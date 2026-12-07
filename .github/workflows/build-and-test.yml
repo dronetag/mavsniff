@@ -1,11 +1,22 @@
 name: Build and Test
 
 on:
-  push:
+  # We want to keep the github usage low, so we disable the Build and Test
+  # push:
   pull_request:
     branches:
       - main
+      - devel # CI only: a release runs only from release.yml
   workflow_call:
+    inputs:
+      publish:
+        description: "Whether this build is producing artifacts for an actual release (vs PR validation)"
+        type: boolean
+        default: false
+      tag:
+        description: "Existing tag vX.Y.Z to build, test and upload again (empty = compute a new version)"
+        type: string
+        default: ''
     outputs:
       existed:
         description: "String true|false describing previous existence of the version"
@@ -17,48 +28,62 @@ on:
         description: "String true|false whether the version is a pre-release"
         value: ${{ jobs.get-version.outputs.prerelease }}
       changelog:
-        description: "Changelog string in mardown format"
+        description: "Changelog string in markdown format"
         value: ${{ jobs.get-version.outputs.changelog }}
 
+permissions:
+  contents: read
+
 env:
-  NODE_VERSION: '20'
-  PYTHON_MIN_VERSION: '3.8'
-  PACKAGE_NAME: mavsniff
+  PYTHON_MIN_VERSION: '3.8' # requires-python = ">=3.8"
 
 jobs:
 
+  # Always runs: it returns a real semantic-release version when publish is
+  # true, and the 99.99.99 placeholder otherwise (semantic-release cannot
+  # compute a version for PR/push validation - see get-version.yml and
+  # CONTRIBUTING.md). Because it always succeeds, dependent jobs need no
+  # !failure() guard to survive a skipped dependency.
   get-version:
     uses: ./.github/workflows/get-version.yml
+    with:
+      # `|| false` is required, not defensive: on pull_request the `inputs`
+      # context is empty, so a bare ${{ inputs.publish }} evaluates to '' and a
+      # boolean-typed input rejects it with "Unexpected value ''".
+      publish: ${{ inputs.publish || false }}
+      tag: ${{ inputs.tag || '' }}
+    secrets: inherit
+    permissions:
+      contents: write # semantic-release checks push access, also with --dry-run
 
   build:
     name: Build the package
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     needs: [get-version]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }} # empty = the default ref
 
       - name: Set up Python ${{ env.PYTHON_MIN_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_MIN_VERSION }}
 
       - name: Export version to __version__.py
         run: |
-          echo 'version="${{ needs.get-version.outputs.version }}"' | tee src/${{env.PACKAGE_NAME}}/__version__.py
+          echo 'version="${{ needs.get-version.outputs.version }}"' | tee src/*/__version__.py
+          cat src/*/__version__.py
 
       - name: Build package
         run: |
           pip install --upgrade build
           python -m build
 
-      - name: Run pre-commit checks
-        run: |
-          PACKAGE=$(find dist/ -name '*whl')
-          pip install $PACKAGE[dev]
-
       - name: Export built package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/*
@@ -67,22 +92,38 @@ jobs:
     needs: [build, get-version]
     name: Run automated tests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # coverage comment on the PR
+    strategy:
+      matrix:
+        python-version: ['3.8', '3.10', '3.11', '3.12']
     env:
       VERSION: ${{ needs.get-version.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }} # empty = the default ref
 
       - name: Download built package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist
 
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # One index only: the HQ index sends packages it does not have to pypi.org
+      # (redirect). --extra-index-url would let a pypi.org package with our name win.
       - name: Install package
-        run: |
-          ls -alh dist/
-          pip install dist/*.whl
+        env:
+          PIP_INDEX_URL: https://${{ secrets.PRIV_PIP_USER }}:${{ secrets.PRIV_PIP_PASSWORD }}@${{ secrets.PRIV_PIP_HOST }}/simple/
+        run: pip install "$(find dist/ -name '*.tar.gz')"
 
       - name: Run tests with coverage
         run: |
@@ -91,21 +132,25 @@ jobs:
 
       - name: Create coverage comment (great for examining pull-requests)
         id: coverage
-        uses: MishaKav/pytest-coverage-comment@main
+        if: env.PYTHON_MIN_VERSION == matrix.python-version
+        uses: MishaKav/pytest-coverage-comment@4cfb48edc8f875ac019afdcfd97c48d78ad2b723 # v1.13.1
         with:
           pytest-coverage-path: .pytest-coverage.txt
           create-new-comment: true
-          github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create the Badge
-        if: needs.get-version.outputs.prerelease == 'false'
-        continue-on-error: true
-        uses: schneegans/dynamic-badges-action@v1.6.0
-        with:
-          auth: ${{ secrets.GIST_UPDATE_TOKEN }}  # see README.md on how to obrain the gist token
-          gistID: bda1e64c276a6d6e6a4e65fb5dc9330b
-          filename: coverage.json
-          label: Test coverage
-          message: ${{ steps.coverage.outputs.coverage }}
-          color: ${{ steps.coverage.outputs.color }}
-          namedLogo: python
+      # The org allows only listed third-party actions, and
+      # schneegans/dynamic-badges-action is not on the list: a workflow that
+      # uses it ends with startup_failure. Enable the step again only after
+      # the action (pinned to a commit) is on the allow list.
+      # - name: Create the Badge
+      #   if: needs.get-version.outputs.prerelease == 'false' && env.PYTHON_MIN_VERSION == matrix.python-version
+      #   continue-on-error: true
+      #   uses: schneegans/dynamic-badges-action@v1.6.0
+      #   with:
+      #     auth: ${{ secrets.GIST_UPDATE_TOKEN }}  # see README.md on how to obtain the gist token
+      #     gistID: bda1e64c276a6d6e6a4e65fb5dc9330b
+      #     filename: coverage.json
+      #     label: Test coverage
+      #     message: ${{ steps.coverage.outputs.coverage }}
+      #     color: ${{ steps.coverage.outputs.color }}
+      #     namedLogo: python
